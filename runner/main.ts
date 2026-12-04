@@ -61,6 +61,10 @@ const LEGACY: Record<string, string> = {
   queued: "new", triage: "checking", investigating: "working", implementing: "working",
   verifying: "working", pr: "review", waiting: "question",
 };
+/** Nur root darf Dateien an den Container-Nutzer übergeben. Unter macOS (Colima, virtiofs) läuft der Runner
+ *  als eigener Benutzer; der Container darf dort ohnehin schreiben, die Dateien gehören auf dem Mac diesem Benutzer. */
+const IS_ROOT = process.getuid?.() === 0;
+const toContainer = (path: string) => { if (IS_ROOT) toContainer(path); };
 let CONTAINER_UID = 1001; // Nutzer im Job-Image, wird beim Start aus dem Image gelesen
 /** GitHub-Login, unter dem die Factory kommentiert. Nur Marker dieses Logins zählen als Factory-Zustand. */
 let FACTORY_LOGIN = "";
@@ -97,6 +101,10 @@ async function run(cmd: string[], opts: { input?: string; env?: Record<string, s
 }
 const gh = (args: string[], input?: string) => run(["gh", ...args], { input });
 const docker = (args: string[], env?: Record<string, string>, timeoutMs?: number) => run(["docker", ...args], { env, timeoutMs });
+// Board-Aufrufe: optional eigener Token (GH_BOARD_TOKEN), z. B. ein Classic-Token mit "project", wenn der
+// Fine-grained GH_TOKEN keine Projects eines Benutzers erreicht. Dieser Token verlässt den Runner nie.
+const ghBoard = (args: string[]) =>
+  run(["gh", ...args], { env: process.env.GH_BOARD_TOKEN ? { GH_TOKEN: process.env.GH_BOARD_TOKEN } : undefined });
 
 // ---------- Dateien aus Job-Ordnern ----------
 // Der Container kann in seinem Job-Ordner beliebige Dateien anlegen, auch Symlinks auf Dateien des Servers.
@@ -126,7 +134,7 @@ export function readJobFile(path: string, maxBytes = 1_000_000): string | null {
 export function writeJobFile(path: string, content: string, uid = CONTAINER_UID, gid = uid) {
   rmSync(path, { force: true });
   const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o644);
-  try { writeSync(fd, content); fchownSync(fd, uid, gid); } finally { closeSync(fd); }
+  try { writeSync(fd, content); if (IS_ROOT || uid === process.getuid?.()) fchownSync(fd, uid, gid); } finally { closeSync(fd); }
 }
 
 const readJobJson = (path: string, maxBytes = 200_000): any => {
@@ -216,7 +224,7 @@ let board: { id: string; status: BoardField; step: BoardField } | null = null;
 const boardItems = new Map<string, { itemId: string; key?: string }>();
 
 async function fieldList(owner: string, number: number) {
-  return JSON.parse(await gh(["project", "field-list", String(number), "--owner", owner, "--format", "json"])).fields as any[];
+  return JSON.parse(await ghBoard(["project", "field-list", String(number), "--owner", owner, "--format", "json"])).fields as any[];
 }
 const toField = (f: any): BoardField => ({ id: f.id, options: Object.fromEntries((f.options ?? []).map((o: any) => [o.name, o.id])) });
 
@@ -224,7 +232,7 @@ async function initBoard(cfg: Config) {
   if (!cfg.project) return;
   const { owner, number } = cfg.project;
   try {
-    const project = JSON.parse(await gh(["project", "view", String(number), "--owner", owner, "--format", "json"]));
+    const project = JSON.parse(await ghBoard(["project", "view", String(number), "--owner", owner, "--format", "json"]));
     let fields = await fieldList(owner, number);
 
     // Spalten im Standardfeld "Status" einrichten (ersetzt Todo / In Progress / Done)
@@ -232,16 +240,16 @@ async function initBoard(cfg: Config) {
     const have = new Set((status?.options ?? []).map((o: any) => o.name));
     if (status && Object.values(STATUS).some((s) => !have.has(s.name))) {
       const options = Object.values(STATUS).map((s) => `{name: ${JSON.stringify(s.name)}, color: ${s.color}, description: ${JSON.stringify(s.description)}}`).join(", ");
-      await gh(["api", "graphql", "-f", `query=mutation { updateProjectV2Field(input: {fieldId: "${status.id}", singleSelectOptions: [${options}]}) { clientMutationId } }`]);
+      await ghBoard(["api", "graphql", "-f", `query=mutation { updateProjectV2Field(input: {fieldId: "${status.id}", singleSelectOptions: [${options}]}) { clientMutationId } }`]);
       log("board:columns", { columns: Object.values(STATUS).map((s) => s.name) });
     }
     if (!fields.find((f) => f.name === "Schritt")) {
-      await gh(["project", "field-create", String(number), "--owner", owner, "--name", "Schritt",
+      await ghBoard(["project", "field-create", String(number), "--owner", owner, "--name", "Schritt",
         "--data-type", "SINGLE_SELECT", "--single-select-options", Object.values(STEPS).join(",")]);
     }
     // Altes Zusatzfeld aus der ersten Version entfernen
     const legacy = fields.find((f) => f.name === "Factory");
-    if (legacy) await gh(["project", "field-delete", "--id", legacy.id]);
+    if (legacy) await ghBoard(["project", "field-delete", "--id", legacy.id]);
 
     fields = await fieldList(owner, number);
     board = { id: project.id, status: toField(fields.find((f) => f.name === "Status")), step: toField(fields.find((f) => f.name === "Schritt")) };
@@ -260,14 +268,14 @@ async function syncBoard(cfg: Config, url: string, status: string, step?: string
   if (entry?.key === key) return;
   try {
     if (!entry) {
-      const item = JSON.parse(await gh(["project", "item-add", String(cfg.project.number), "--owner", cfg.project.owner, "--url", url, "--format", "json"]));
+      const item = JSON.parse(await ghBoard(["project", "item-add", String(cfg.project.number), "--owner", cfg.project.owner, "--url", url, "--format", "json"]));
       entry = { itemId: item.id };
       boardItems.set(url, entry);
     }
-    await gh(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.status.id, "--single-select-option-id", optionId]);
+    await ghBoard(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.status.id, "--single-select-option-id", optionId]);
     const stepId = status === "working" && step ? board.step.options[STEPS[step]] : undefined;
-    if (stepId) await gh(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.step.id, "--single-select-option-id", stepId]);
-    else await gh(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.step.id, "--clear"]);
+    if (stepId) await ghBoard(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.step.id, "--single-select-option-id", stepId]);
+    else await ghBoard(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.step.id, "--clear"]);
     entry.key = key;
   } catch (e) {
     log("board:sync-error", { url, error: String(e) });
@@ -352,7 +360,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   const name = containerName(repo, issue.number);
   const dir = jobDir(cfg, repo, issue.number);
   mkdirSync(dir, { recursive: true });
-  chownSync(dir, CONTAINER_UID, CONTAINER_UID);
+  toContainer(dir);
   for (const f of ["status.json", "verify.json", "verify.md"]) rmSync(join(dir, f), { force: true });
   writeJobFile(join(dir, "prompt.md"), buildPrompt(cfg, repo, issue, phase, mode, prUrl, extra));
 
@@ -364,7 +372,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   // Testszenarien liegen außerhalb des Repos: Prüfung schreibt sie, Abnahme liest sie, der Bau sieht sie nie
   const scen = scenarioDir(cfg, repo, issue.number);
   mkdirSync(scen, { recursive: true });
-  chownSync(scen, CONTAINER_UID, CONTAINER_UID);
+  toContainer(scen);
   const scenarioMount = phase === "check" ? ["-v", `${scen}:/scenarios`] : phase === "accept" ? ["-v", `${scen}:/scenarios:ro`] : [];
   await setStage(repo, issue, status);
   await syncBoard(cfg, issue.url, status);
@@ -469,7 +477,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
 
 // ---------- Vorschau pro Pull Request (optional) ----------
 
-const CADDYFILE = "/etc/software-factory/Caddyfile";
+const CADDYFILE = process.env.FACTORY_CADDYFILE ?? "/etc/software-factory/Caddyfile";
 const PREVIEW_PORT = (slot: number) => 4000 + slot; // von außen erreichbar (mit Passwort)
 const INTERNAL_PORT = (slot: number) => 5000 + slot; // nur lokal, dahinter läuft die App
 let caddyHash: string | null = null;
@@ -558,7 +566,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const src = previewDir(cfg, name);
     rmSync(src, { recursive: true, force: true });
     mkdirSync(src, { recursive: true });
-    chownSync(src, CONTAINER_UID, CONTAINER_UID);
+    toContainer(src);
     const ghToken = (await gh(["auth", "token"])).trim();
     await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
       "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
@@ -627,7 +635,7 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   const metrics = join(cfg.dataDir, "metrics.jsonl");
   mkdirSync(work, { recursive: true }); mkdirSync(runs, { recursive: true });
   if (!existsSync(metrics)) writeFileSync(metrics, "");
-  chownSync(work, CONTAINER_UID, CONTAINER_UID);
+  toContainer(work);
   const ghToken = (await gh(["auth", "token"])).trim();
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",

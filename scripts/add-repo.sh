@@ -42,13 +42,15 @@ if [ -f "$CONF" ] && jq -e '.factoryRepo == "AUTO"' "$CONF" >/dev/null 2>&1; the
   else echo "Hinweis: Für Verbesserungs-Vorschläge brauchst du eine eigene Kopie der Factory (Fork), siehe Anleitung."; fi
 fi
 
-# Board: vorhandenes verknüpfen, sonst einmalig anlegen
+# Board: vorhandenes verknüpfen, sonst einmalig anlegen.
+# Optional eigener Token fürs Board (GH_BOARD_TOKEN), wenn der Fine-grained GH_TOKEN keine Benutzer-Projects erreicht
+ghb() { if [ -n "${GH_BOARD_TOKEN:-}" ]; then GH_TOKEN="$GH_BOARD_TOKEN" gh "$@"; else gh "$@"; fi; }
 NEW_BOARD=0
 if [ -f "$CONF" ]; then
   if ! jq -e '(.project.number | type) == "number" and .project.owner != "DEIN-GITHUB-NAME"' "$CONF" >/dev/null 2>&1; then
     OWNER="${REPO%%/*}"
     echo "Noch kein Board eingetragen, lege eins an ($OWNER):"
-    NR=$(gh project create --owner "$OWNER" --title "Software Factory" --format json --jq .number) \
+    NR=$(ghb project create --owner "$OWNER" --title "Software Factory" --format json --jq .number) \
       || { echo "Board konnte nicht angelegt werden. Fehlt die Berechtigung? → gh auth refresh -s project"; exit 1; }
     TMP=$(mktemp)
     jq --arg o "$OWNER" --argjson n "$NR" '.project = {owner: $o, number: $n}' "$CONF" > "$TMP" && mv "$TMP" "$CONF"
@@ -56,13 +58,18 @@ if [ -f "$CONF" ]; then
     NEW_BOARD=1
   fi
   OWNER=$(jq -r '.project.owner' "$CONF"); NR=$(jq -r '.project.number' "$CONF")
-  gh project link "$NR" --owner "$OWNER" --repo "$REPO" >/dev/null 2>&1 && echo "Mit Board $OWNER/$NR verknüpft." || true
-  URL=$(gh project view "$NR" --owner "$OWNER" --format json --jq .url 2>/dev/null || true)
+  ghb project link "$NR" --owner "$OWNER" --repo "$REPO" >/dev/null 2>&1 && echo "Mit Board $OWNER/$NR verknüpft." || true
+  URL=$(ghb project view "$NR" --owner "$OWNER" --format json --jq .url 2>/dev/null || true)
   [ -n "$URL" ] && echo "Board: $URL"
 fi
 
 # Neues Board: Runner neu starten, damit er die Spalten einrichtet
-if [ "$NEW_BOARD" = 1 ] && systemctl is-active --quiet software-factory 2>/dev/null; then
-  systemctl restart software-factory && echo "Runner neu gestartet, die Spalten erscheinen in wenigen Sekunden."
+if [ "$NEW_BOARD" = 1 ]; then
+  if [ "$(uname)" = Darwin ] && launchctl print system/de.soennichsen.software-factory >/dev/null 2>&1; then
+    # macOS: Neustart per launchd (der Dienst startet nach dem Beenden von selbst neu)
+    pkill -u "$(id -u)" -f 'runner/main.ts' && echo "Runner neu gestartet, die Spalten erscheinen in wenigen Sekunden."
+  elif systemctl is-active --quiet software-factory 2>/dev/null; then
+    systemctl restart software-factory && echo "Runner neu gestartet, die Spalten erscheinen in wenigen Sekunden."
+  fi
 fi
 echo "Fertig. Die Factory übernimmt Issues mit Label 'factory' in $REPO ab der nächsten Minute."
