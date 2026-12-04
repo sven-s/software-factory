@@ -6,6 +6,8 @@
 #
 # Einstellungen (Umgebungsvariablen oder ~/.config/software-factory/env):
 #   FACTORY_SERVER    SSH-Ziel deines Servers, z. B. root@203.0.113.10
+#                     Leer lassen, wenn die Factory auf diesem Mac läuft (Benutzer factory, siehe MAC.md):
+#                     dann bindet factory-exec das Repo lokal an.
 #   FACTORY_TEMPLATE  Template-Repo (Standard: AlexPEClub/factory-template)
 #   FACTORY_DIR       Pfad der Factory auf dem Server (Standard: /opt/software-factory)
 set -euo pipefail
@@ -14,7 +16,10 @@ set -euo pipefail
 NAME="${1:?Aufruf: ./scripts/new-project.sh <projektname> [--public]}"
 VISIBILITY="--private"; [ "${2:-}" = "--public" ] && VISIBILITY="--public"
 TEMPLATE="${FACTORY_TEMPLATE:-AlexPEClub/factory-template}"
-SERVER="${FACTORY_SERVER:?FACTORY_SERVER fehlt, z. B. export FACTORY_SERVER=root@1.2.3.4}"
+SERVER="${FACTORY_SERVER:-}"
+if [ -z "$SERVER" ] && ! command -v factory-exec >/dev/null; then
+  echo "FACTORY_SERVER fehlt, z. B. export FACTORY_SERVER=root@1.2.3.4 (oder lokale Factory per MAC.md einrichten)"; exit 1
+fi
 FDIR="${FACTORY_DIR:-/opt/software-factory}"
 OWNER=$(gh api user --jq .login)
 REPO="$OWNER/$NAME"
@@ -26,12 +31,22 @@ for i in $(seq 1 30); do gh api "repos/$REPO/commits?per_page=1" >/dev/null 2>&1
 gh repo clone "$REPO" "$NAME" -- --quiet
 cd "$NAME"
 
-echo "▶ An die Factory auf $SERVER hängen"
-ssh "$SERVER" "cd $FDIR && ./scripts/add-repo.sh $REPO"
+if [ -n "$SERVER" ]; then
+  echo "▶ An die Factory auf $SERVER hängen"
+  ssh "$SERVER" "cd $FDIR && ./scripts/add-repo.sh $REPO"
+else
+  echo "▶ An die lokale Factory hängen (Benutzer factory)"
+  if ! factory-exec gh repo view "$REPO" --json name >/dev/null 2>&1; then
+    echo "  Der Factory-Token erreicht $REPO noch nicht. Auf github.com unter Settings → Developer settings →"
+    echo "  Fine-grained tokens den Factory-Token öffnen und $REPO bei 'Repository access' hinzufügen."
+    printf "  Danach Enter drücken … "; read -r _
+  fi
+  factory-exec ./scripts/add-repo.sh "$REPO"
+fi
 
 echo
 echo "Fertig: $(pwd)"
 echo "Nächste Schritte:"
 echo "  1. Briefing in docs/briefing.md legen"
-echo "  2. Claude Code hier starten und /init ausführen"
+echo "  2. Claude Code hier starten und /factory-init ausführen"
 echo "  3. Pro Feature: /write-spec PROJ-X, dann /to-factory PROJ-X"
