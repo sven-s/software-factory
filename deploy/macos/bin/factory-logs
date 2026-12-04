@@ -1,0 +1,5 @@
+#!/bin/sh
+# Runner-Log live verfolgen. factory-logs --colima für das Colima-Log, -n 500 für mehr Verlauf
+F=/usr/local/var/software-factory/logs/runner.log; N=100
+while [ $# -gt 0 ]; do case "$1" in --colima) F=/usr/local/var/software-factory/logs/colima.log ;; -n) N="$2"; shift ;; esac; shift; done
+exec tail -n "$N" -F "$F"

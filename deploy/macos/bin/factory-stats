@@ -1,0 +1,3 @@
+#!/bin/sh
+# Auswertung aller Läufe, z. B. factory-stats --tage 7
+exec factory-exec bun scripts/factory-stats.ts "$@"

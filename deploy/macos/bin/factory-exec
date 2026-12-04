@@ -1,0 +1,4 @@
+#!/bin/sh
+# Befehl als Benutzer factory mit der Factory-Umgebung (Tokens, Docker, Pfade) ausführen, z. B.: factory-exec gh auth status
+[ $# -gt 0 ] || { echo "Aufruf: factory-exec <befehl…>"; exit 1; }
+cd / && exec sudo -n -u factory /bin/bash /Users/factory/software-factory/deploy/macos/runner.sh "$@"

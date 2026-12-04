@@ -1,0 +1,3 @@
+#!/bin/sh
+# Verbesserungs-Lauf anstoßen: Der Runner startet ihn beim nächsten Durchlauf (innerhalb einer Minute).
+sudo -n -u factory touch /usr/local/var/software-factory/improve-requested && echo "Verbesserungs-Lauf angefordert. Fortschritt: factory-logs"

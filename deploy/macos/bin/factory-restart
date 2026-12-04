@@ -1,0 +1,6 @@
+#!/bin/sh
+# Runner neu starten (launchd startet ihn nach dem Beenden selbst wieder). Mit --colima auch die Docker-VM.
+if [ "${1:-}" = "--colima" ]; then
+  factory-exec colima stop && echo "Colima gestoppt, launchd startet es neu (dauert ~30 s)."
+fi
+sudo -n -u factory pkill -f 'runner/main.ts' && echo "Runner neu gestartet." || echo "Runner lief nicht, launchd startet ihn."

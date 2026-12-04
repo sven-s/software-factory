@@ -1,0 +1,10 @@
+#!/bin/sh
+# Zustand von Colima, Runner und laufenden Containern
+for s in de.soennichsen.software-factory.colima de.soennichsen.software-factory; do
+  printf '%-40s ' "$s"
+  launchctl print system/$s 2>/dev/null | awk '/^\tstate =/{st=$3} /^\tpid =/{p=$3} /last exit code/{e=$0; sub(/.*= /,"",e)} END{if(!st)print "nicht geladen"; else printf "%s pid=%s letzter Exit=%s\n", st, (p?p:"-"), e}'
+done
+echo
+factory-exec docker ps --filter label=software-factory=1 --filter label=sf.preview=1 --filter label=sf.improve=1 --filter name=sf-caddy \
+  --format 'table {{.Names}}\t{{.Status}}\t{{.Label "sf.phase"}}' 2>/dev/null || echo "Docker nicht erreichbar"
+echo; tail -n 5 /usr/local/var/software-factory/logs/runner.log 2>/dev/null

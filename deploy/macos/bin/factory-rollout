@@ -1,0 +1,5 @@
+#!/bin/sh
+# Neue Version der Factory übernehmen (Branch macos im Fork): pull, Job-Image neu bauen, Runner neu starten
+set -e
+factory-exec sh -c 'git pull --ff-only -q && docker build -q -t software-factory-job:latest -f image/Dockerfile . >/dev/null && echo "Factory aktualisiert: $(git log -1 --format=%s)"'
+factory-restart
